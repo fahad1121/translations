@@ -1,0 +1,456 @@
+openapi: 3.0.3
+info:
+  title: Translation Management Service API
+  description: |
+    API-driven service for storing, tagging, searching and exporting
+    translations across multiple locales.
+
+    * Every write/read endpoint except the export endpoint requires a
+      Sanctum bearer token (`Authorization: Bearer <token>`).
+    * `GET /export/{locale}` is public and read-only, intended to be hit
+      directly by frontend apps (e.g. Vue.js/vue-i18n) or a CDN.
+  version: "1.0.0"
+servers:
+  - url: /api
+    description: Relative to wherever the app is deployed, e.g. http://localhost:8080/api
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Languages
+  - name: Tags
+  - name: Translations
+  - name: Export
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user and receive an API token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, password_confirmation]
+              properties:
+                name: { type: string, example: Ada Lovelace }
+                email: { type: string, format: email, example: ada@example.com }
+                password: { type: string, format: password, example: correct-horse-battery-staple }
+                password_confirmation: { type: string, format: password, example: correct-horse-battery-staple }
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Exchange credentials for an API token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                device_name: { type: string, example: postman }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+        "422":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ValidationErrorBody" }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current access token
+      responses:
+        "200": { description: Logged out }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the authenticated user
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /languages:
+    get:
+      tags: [Languages]
+      summary: List all languages
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Language" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [Languages]
+      summary: Register a new language/locale
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name]
+              properties:
+                code: { type: string, example: de }
+                name: { type: string, example: German }
+                is_active: { type: boolean, default: true }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Language" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /tags:
+    get:
+      tags: [Tags]
+      summary: List all tags
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Tag" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [Tags]
+      summary: Create a tag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: mobile }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/Tag" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /translations:
+    get:
+      tags: [Translations]
+      summary: Search/list translation keys
+      description: |
+        Cursor-paginated (not offset-based), so listing stays fast
+        regardless of how deep a client pages into a 100k+ row table.
+      parameters:
+        - name: key
+          in: query
+          schema: { type: string }
+          description: Filter by a fragment of the key (LIKE match)
+        - name: content
+          in: query
+          schema: { type: string }
+          description: Filter by a fragment of the translated content (full-text on MySQL)
+        - name: tags
+          in: query
+          schema: { type: string }
+          description: Comma-separated tag names; a key must carry every listed tag
+          example: web,mobile
+        - name: locale
+          in: query
+          schema: { type: string }
+          description: Only include keys that have a translation for this locale
+        - name: per_page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: Opaque cursor returned in `meta.next_cursor`/`meta.prev_cursor`
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TranslationKeyListResponse" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    post:
+      tags: [Translations]
+      summary: Create a translation key with its per-locale content and tags
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TranslationKeyCreateRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TranslationKey" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /translations/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        schema: { type: string }
+        example: auth.login.title
+    get:
+      tags: [Translations]
+      summary: Get a single translation key with all of its locales and tags
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TranslationKey" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Translations]
+      summary: Update a translation's description, per-locale content and/or tags
+      description: The key itself is immutable; omit fields you don't want to change.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TranslationKeyUpdateRequest" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TranslationKey" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Translations]
+      summary: Delete a translation key (cascades its translations and tag links)
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /export/{locale}:
+    get:
+      tags: [Export]
+      summary: Flat key => content JSON export for a locale
+      description: |
+        Public, unauthenticated, and cache/CDN-friendly (`Cache-Control` +
+        `ETag`, see the `ExportController` for how staleness is avoided).
+        Intended to be consumed directly by frontend apps such as
+        vue-i18n.
+      security: []
+      parameters:
+        - name: locale
+          in: path
+          required: true
+          schema: { type: string }
+          example: en
+        - name: tags
+          in: query
+          schema: { type: string }
+          description: Comma-separated tag names; only keys carrying every listed tag are included
+          example: web
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: string }
+                example:
+                  auth.login.title: Login
+                  nav.home.label: Home
+        "404":
+          description: Unknown locale
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: "Sanctum personal access token"
+
+  responses:
+    Unauthenticated:
+      description: Missing or invalid bearer token
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string, example: Unauthenticated. }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              message: { type: string, example: Translation key not found. }
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ValidationErrorBody" }
+
+  schemas:
+    ValidationErrorBody:
+      type: object
+      properties:
+        message: { type: string }
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        email: { type: string, format: email }
+
+    AuthResponse:
+      type: object
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        token: { type: string, example: "1|abcdef123456..." }
+
+    Language:
+      type: object
+      properties:
+        id: { type: integer }
+        code: { type: string, example: en }
+        name: { type: string, example: English }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    Tag:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string, example: web }
+
+    TranslationKey:
+      type: object
+      properties:
+        id: { type: integer }
+        key: { type: string, example: auth.login.title }
+        description: { type: string, nullable: true }
+        translations:
+          type: object
+          additionalProperties: { type: string }
+          example: { en: Login, fr: Connexion }
+        tags:
+          type: array
+          items: { type: string }
+          example: [web, mobile]
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    TranslationKeyCreateRequest:
+      type: object
+      required: [key, translations]
+      properties:
+        key: { type: string, example: auth.login.title }
+        description: { type: string, nullable: true }
+        translations:
+          type: object
+          additionalProperties: { type: string }
+          example: { en: Login, fr: Connexion }
+        tags:
+          type: array
+          items: { type: string }
+          example: [web, mobile]
+
+    TranslationKeyUpdateRequest:
+      type: object
+      properties:
+        description: { type: string, nullable: true }
+        translations:
+          type: object
+          additionalProperties: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+
+    TranslationKeyListResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/TranslationKey" }
+        meta:
+          type: object
+          properties:
+            per_page: { type: integer }
+            has_more_pages: { type: boolean }
+            next_cursor: { type: string, nullable: true }
+            prev_cursor: { type: string, nullable: true }
